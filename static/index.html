@@ -48,7 +48,7 @@
   <main class="layout" id="appView" hidden>
     <div class="col">
       <section class="balance" aria-live="polite">
-        <p class="label">本月結餘</p>
+        <h2>結餘</h2>
         <p class="big" id="balance">0</p>
         <dl class="split">
           <div><dt>收入</dt><dd id="totalIncome" class="in">0</dd></div>
@@ -88,14 +88,50 @@
     </div>
 
     <div class="col">
-      <section>
-        <h2>收入</h2>
-        <ul class="bars" id="incomeBars"></ul>
+      <section id="pieSection">
+        <h2>收支比例</h2>
+        <div class="seg pie-seg" id="pieSeg" role="radiogroup" aria-label="選擇要看支出或收入">
+          <button type="button" role="radio" data-pie="expense" aria-checked="true">支出</button>
+          <button type="button" role="radio" data-pie="income" aria-checked="false">收入</button>
+        </div>
+        <div class="pie-wrap">
+          <figure class="pie-fig">
+            <svg id="pieSvg" class="pie-svg" viewBox="0 0 200 200" aria-hidden="true"></svg>
+            <figcaption class="pie-caption" id="pieCaption" aria-live="polite"></figcaption>
+          </figure>
+          <ul class="pie-legend" id="pieLegend"></ul>
+        </div>
       </section>
 
-      <section>
-        <h2>支出</h2>
-        <ul class="bars" id="expenseBars"></ul>
+      <section id="recurringSection">
+        <h2>每月固定扣款</h2>
+        <p class="hint">房租、電信費、帳單，或任何每月固定的支出。到了扣款日，系統會自動記進本月明細。</p>
+        <ul class="rec-list" id="recList"></ul>
+        <p class="rec-total" id="recTotal" hidden></p>
+        <form id="recForm" class="form" novalidate>
+          <label>名稱
+            <input type="text" id="recName" maxlength="30" placeholder="例如：房租、手機費" required>
+          </label>
+          <label>金額
+            <input type="number" id="recAmount" min="0.01" step="any" inputmode="decimal" required>
+          </label>
+          <label>分類（可直接輸入自訂細項）
+            <input type="text" id="recCategory" list="recCatList" maxlength="30" required>
+            <datalist id="recCatList"></datalist>
+          </label>
+          <label>每月幾號扣款
+            <input type="number" id="recDay" min="1" max="31" step="1" inputmode="numeric" required>
+          </label>
+          <label id="recStartRow">從哪個月開始
+            <input type="month" id="recStart">
+          </label>
+          <p class="hint" id="recHint">若選的月份已經過了扣款日，會立刻補記該月那一筆；不想補記就選下個月。沒有 29–31 號的月份會在月底扣款。</p>
+          <div class="rec-actions">
+            <button type="submit" class="primary" id="recSubmit">新增固定扣款</button>
+            <button type="button" class="ghost" id="recCancel" hidden>取消編輯</button>
+          </div>
+          <p class="error" id="recError" role="alert"></p>
+        </form>
       </section>
 
       <section class="ai">

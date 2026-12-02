@@ -1,3 +1,4 @@
+import calendar
 import json
 import os
 import re
@@ -95,6 +96,19 @@ def init_db():
             )"""
         )
         conn.execute(
+            """CREATE TABLE IF NOT EXISTS recurring (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                amount REAL NOT NULL CHECK (amount > 0),
+                day INTEGER NOT NULL CHECK (day BETWEEN 1 AND 31),
+                start_month TEXT NOT NULL,
+                last_posted TEXT,
+                active INTEGER NOT NULL DEFAULT 1
+            )"""
+        )
+        conn.execute(
             """CREATE TABLE IF NOT EXISTS transactions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
@@ -102,7 +116,8 @@ def init_db():
                 category TEXT NOT NULL,
                 amount REAL NOT NULL CHECK (amount > 0),
                 note TEXT DEFAULT '',
-                date TEXT NOT NULL
+                date TEXT NOT NULL,
+                recurring_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL
             )"""
         )
         # 舊版資料庫沒有 user_id 欄位，補上（既有紀錄會在第一位使用者註冊時歸給他）
@@ -111,8 +126,18 @@ def init_db():
             conn.execute(
                 "ALTER TABLE transactions ADD COLUMN user_id INTEGER REFERENCES users(id)"
             )
+        if "recurring_id" not in cols:
+            conn.execute(
+                "ALTER TABLE transactions ADD COLUMN recurring_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL"
+            )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date)"
+        )
+        # 同一筆固定扣款在同一個月只會有一筆自動紀錄（防止同時請求造成重複）
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_recurring_month
+               ON transactions(recurring_id, substr(date, 1, 7))
+               WHERE recurring_id IS NOT NULL"""
         )
 
 
@@ -207,6 +232,55 @@ def previous_months(month, n):
             year, mon = year - 1, 12
         result.append(f"{year:04d}-{mon:02d}")
     return result
+
+
+def add_month(month, n=1):
+    year, mon = map(int, month.split("-"))
+    idx = year * 12 + (mon - 1) + n
+    return f"{idx // 12:04d}-{idx % 12 + 1:02d}"
+
+
+def due_date(month, day):
+    """該月的扣款日；沒有那一天（如 2 月 30 號）就用月底。"""
+    year, mon = map(int, month.split("-"))
+    return date(year, mon, min(day, calendar.monthrange(year, mon)[1]))
+
+
+def latest_due_month(day, today):
+    """扣款日已經到（或已過）的最近一個月份。"""
+    this_month = today.strftime("%Y-%m")
+    return this_month if due_date(this_month, day) <= today else add_month(this_month, -1)
+
+
+def ensure_recurring(user_id, today=None):
+    """把已到期的固定扣款記進明細。每個月只記一次；刪掉自動記的那筆不會被補回來。"""
+    today = today or date.today()
+    this_month = today.strftime("%Y-%m")
+    db = get_db()
+    items = db.execute(
+        "SELECT * FROM recurring WHERE user_id = ? AND active = 1", (user_id,)
+    ).fetchall()
+    for item in items:
+        month = item["start_month"]
+        if item["last_posted"]:
+            month = max(month, add_month(item["last_posted"]))
+        posted = None
+        while month <= this_month:
+            due = due_date(month, item["day"])
+            if due > today:
+                break
+            db.execute(
+                """INSERT OR IGNORE INTO transactions
+                   (user_id, type, category, amount, note, date, recurring_id)
+                   VALUES (?, 'expense', ?, ?, ?, ?, ?)""",
+                (user_id, item["category"], item["amount"], item["name"],
+                 due.isoformat(), item["id"]),
+            )
+            posted = month
+            month = add_month(month)
+        if posted:
+            db.execute("UPDATE recurring SET last_posted = ? WHERE id = ?", (posted, item["id"]))
+    db.commit()
 
 
 def month_summary(user_id, month):
@@ -307,8 +381,9 @@ def me():
 @login_required
 def list_transactions():
     month = valid_month(request.args.get("month"))
+    ensure_recurring(current_user()["id"])
     rows = get_db().execute(
-        """SELECT id, type, category, amount, note, date FROM transactions
+        """SELECT id, type, category, amount, note, date, recurring_id FROM transactions
            WHERE user_id = ? AND substr(date, 1, 7) = ? ORDER BY date DESC, id DESC""",
         (current_user()["id"], month),
     ).fetchall()
@@ -356,7 +431,149 @@ def delete_transaction(tx_id):
 @app.get("/api/summary")
 @login_required
 def summary():
+    ensure_recurring(current_user()["id"])
     return jsonify(month_summary(current_user()["id"], valid_month(request.args.get("month"))))
+
+
+# ---------- 路由：每月固定扣款 ----------
+MONTH_RE = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+
+
+def parse_recurring(body, partial=False):
+    """驗證輸入。partial=True 時只檢查有傳來的欄位（用於修改）。"""
+    out = {}
+    if not partial or "name" in body:
+        name = str(body.get("name", "")).strip()[:30]
+        if not name:
+            return None, "請輸入名稱"
+        out["name"] = name
+    if not partial or "category" in body:
+        category = str(body.get("category", "")).strip()[:30]
+        if not category:
+            return None, "請輸入分類"
+        out["category"] = category
+    if not partial or "amount" in body:
+        try:
+            amount = float(body.get("amount"))
+        except (TypeError, ValueError):
+            return None, "請輸入正確的金額"
+        if not 0 < amount <= 1_000_000_000:
+            return None, "金額需大於 0"
+        out["amount"] = amount
+    if not partial or "day" in body:
+        try:
+            day = int(body.get("day"))
+        except (TypeError, ValueError):
+            return None, "扣款日請輸入 1 到 31 的整數"
+        if not 1 <= day <= 31:
+            return None, "扣款日請輸入 1 到 31 的整數"
+        out["day"] = day
+    return out, None
+
+
+def recurring_json(row):
+    next_due = None
+    if row["active"]:
+        month = row["start_month"]
+        if row["last_posted"]:
+            month = max(month, add_month(row["last_posted"]))
+        next_due = due_date(month, row["day"]).isoformat()
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "category": row["category"],
+        "amount": row["amount"],
+        "day": row["day"],
+        "start_month": row["start_month"],
+        "active": bool(row["active"]),
+        "next_due": next_due,
+    }
+
+
+@app.get("/api/recurring")
+@login_required
+def list_recurring():
+    user_id = current_user()["id"]
+    ensure_recurring(user_id)
+    rows = get_db().execute(
+        "SELECT * FROM recurring WHERE user_id = ? ORDER BY active DESC, day, id", (user_id,)
+    ).fetchall()
+    return jsonify([recurring_json(r) for r in rows])
+
+
+@app.post("/api/recurring")
+@login_required
+def add_recurring():
+    body = request.get_json(silent=True) or {}
+    data, error = parse_recurring(body)
+    if error:
+        return jsonify(error=error), 400
+
+    this_month = date.today().strftime("%Y-%m")
+    start = body.get("start_month") or this_month
+    if not isinstance(start, str) or not MONTH_RE.fullmatch(start):
+        return jsonify(error="開始月份格式不正確"), 400
+    if not add_month(this_month, -12) <= start <= add_month(this_month, 12):
+        return jsonify(error="開始月份請選前後 12 個月以內"), 400
+
+    user_id = current_user()["id"]
+    db = get_db()
+    cur = db.execute(
+        """INSERT INTO recurring (user_id, name, category, amount, day, start_month)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (user_id, data["name"], data["category"], data["amount"], data["day"], start),
+    )
+    db.commit()
+    ensure_recurring(user_id)
+    return jsonify(id=cur.lastrowid), 201
+
+
+@app.patch("/api/recurring/<int:rec_id>")
+@login_required
+def update_recurring(rec_id):
+    user_id = current_user()["id"]
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM recurring WHERE id = ? AND user_id = ?", (rec_id, user_id)
+    ).fetchone()
+    if row is None:
+        return jsonify(error="找不到這筆固定扣款"), 404
+
+    body = request.get_json(silent=True) or {}
+    data, error = parse_recurring(body, partial=True)
+    if error:
+        return jsonify(error=error), 400
+
+    if "active" in body:
+        if not isinstance(body["active"], bool):
+            return jsonify(error="active 必須是 true 或 false"), 400
+        data["active"] = int(body["active"])
+        if body["active"] and not row["active"]:
+            # 恢復時不補記暫停期間（含已過扣款日的本月）的扣款
+            skip = latest_due_month(data.get("day", row["day"]), date.today())
+            data["last_posted"] = max(row["last_posted"] or "", skip)
+
+    if data:
+        columns = ", ".join(f"{k} = ?" for k in data)  # 欄位名稱來自程式內白名單
+        db.execute(
+            f"UPDATE recurring SET {columns} WHERE id = ? AND user_id = ?",
+            (*data.values(), rec_id, user_id),
+        )
+        db.commit()
+    ensure_recurring(user_id)
+    return jsonify(ok=True)
+
+
+@app.delete("/api/recurring/<int:rec_id>")
+@login_required
+def delete_recurring(rec_id):
+    db = get_db()
+    # 已自動記錄的明細會保留（recurring_id 變成空值），只是之後不再自動扣款
+    db.execute(
+        "DELETE FROM recurring WHERE id = ? AND user_id = ?", (rec_id, current_user()["id"])
+    )
+    db.commit()
+    return jsonify(ok=True)
 
 
 # ---------- 路由：AI 預算建議 ----------
@@ -368,6 +585,8 @@ SYSTEM_PROMPT = """你是一位務實的個人理財顧問，使用繁體中文�
 3. 必須包含一個「儲蓄」項目，且金額不低於使用者的儲蓄目標。
 4. 分類盡量沿用使用者的支出分類，並參考過去幾個月的平均花費。
 5. reason 用一句話說明為什麼這樣分配。
+6. pending_fixed_expenses 是這個月還沒扣、但一定會發生的固定支出，必須先預留，
+   並在 allocations 中以對應的分類列出，不可低估。
 JSON 格式：
 {"summary": "整體評估，2-3 句",
  "allocations": [{"category": "分類", "amount": 數字, "reason": "理由"}],
@@ -445,6 +664,7 @@ def advice():
         return jsonify(error="金額格式不正確"), 400
 
     user_id = current_user()["id"]
+    ensure_recurring(user_id)
     current = month_summary(user_id, month)
     history = [month_summary(user_id, m) for m in previous_months(month, 3)]
     history = [h for h in history if h["income"] or h["expense"]]
@@ -455,12 +675,25 @@ def advice():
     if budget_total <= 0:
         return jsonify(error="請先輸入預計收入，或至少記錄一筆收入"), 400
 
+    pending_fixed = []
+    if month >= date.today().strftime("%Y-%m"):
+        pending_fixed = [
+            dict(r)
+            for r in get_db().execute(
+                """SELECT name, category, amount, day FROM recurring
+                   WHERE user_id = ? AND active = 1 AND start_month <= ?
+                     AND (last_posted IS NULL OR last_posted < ?)""",
+                (user_id, month, month),
+            )
+        ]
+
     context = {
         "month": month,
         "budget_total": round(budget_total),
         "savings_goal": round(savings_goal),
         "this_month_so_far": current,
         "previous_months": history,
+        "pending_fixed_expenses": pending_fixed,
     }
 
     user_text = "以下是我的資料，請幫我規劃這個月的預算：\n" + json.dumps(
