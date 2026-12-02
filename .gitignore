@@ -1,0 +1,4 @@
+﻿ledger.db
+.venv/
+__pycache__/
+.secret_key

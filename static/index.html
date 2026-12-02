@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>記帳本</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <!-- <link rel="stylesheet" href="./style.css"> -->
+</head>
+<body>
+  <header class="top">
+    <h1>記帳本</h1>
+    <div class="user-bar" id="userBar" hidden>
+      <label class="month-pick">
+        <span class="sr">選擇月份</span>
+        <input type="month" id="month">
+      </label>
+      <span class="who" id="who"></span>
+      <button type="button" class="ghost" id="logoutBtn">登出</button>
+    </div>
+  </header>
+
+  <!-- 登入 / 註冊 -->
+  <main class="auth" id="authView" hidden>
+    <section>
+      <h2 id="authTitle">登入</h2>
+      <p class="hint" id="authHint">登入後就能看到你自己的收支紀錄。</p>
+      <form id="authForm" class="form" novalidate>
+        <div class="seg" role="radiogroup" aria-label="登入或註冊">
+          <button type="button" role="radio" data-mode="login" aria-checked="true">登入</button>
+          <button type="button" role="radio" data-mode="register" aria-checked="false">註冊</button>
+        </div>
+        <label>帳號
+          <input type="text" id="username" maxlength="30" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label>密碼
+          <input type="password" id="password" maxlength="128" autocomplete="current-password" required>
+        </label>
+        <label id="confirmRow" hidden>再輸入一次密碼
+          <input type="password" id="confirmPassword" maxlength="128" autocomplete="new-password">
+        </label>
+        <button type="submit" class="primary" id="authSubmit">登入</button>
+        <p class="error" id="authError" role="alert"></p>
+      </form>
+    </section>
+  </main>
+
+  <main class="layout" id="appView" hidden>
+    <div class="col">
+      <section class="balance" aria-live="polite">
+        <p class="label">本月結餘</p>
+        <p class="big" id="balance">0</p>
+        <dl class="split">
+          <div><dt>收入</dt><dd id="totalIncome" class="in">0</dd></div>
+          <div><dt>支出</dt><dd id="totalExpense" class="out">0</dd></div>
+        </dl>
+      </section>
+
+      <section>
+        <h2>新增一筆</h2>
+        <form id="txForm" class="form">
+          <div class="seg" role="radiogroup" aria-label="類型">
+            <button type="button" role="radio" data-type="income" aria-checked="false">收入</button>
+            <button type="button" role="radio" data-type="expense" aria-checked="true">支出</button>
+          </div>
+          <label>金額
+            <input type="number" id="amount" min="0.01" step="any" inputmode="decimal" required>
+          </label>
+          <label>分類（可直接輸入自訂細項）
+            <input type="text" id="category" list="catList" maxlength="30" required>
+            <datalist id="catList"></datalist>
+          </label>
+          <label>備註
+            <input type="text" id="note" maxlength="100" placeholder="例如：和同事吃午餐">
+          </label>
+          <label>日期
+            <input type="date" id="date" required>
+          </label>
+          <button type="submit" class="primary">新增支出</button>
+          <p class="error" id="formError" role="alert"></p>
+        </form>
+      </section>
+
+      <section>
+        <h2>本月明細</h2>
+        <ul class="tx-list" id="txList"></ul>
+      </section>
+    </div>
+
+    <div class="col">
+      <section>
+        <h2>收入</h2>
+        <ul class="bars" id="incomeBars"></ul>
+      </section>
+
+      <section>
+        <h2>支出</h2>
+        <ul class="bars" id="expenseBars"></ul>
+      </section>
+
+      <section class="ai">
+        <h2>AI 預算規劃</h2>
+        <p class="hint">AI 會參考本月與過去三個月的紀錄，幫你分配這個月的錢。</p>
+        <div class="form">
+          <label>預計本月收入（留空則使用已記錄收入）
+            <input type="number" id="expectedIncome" min="0" step="any" inputmode="decimal">
+          </label>
+          <label>本月想存多少
+            <input type="number" id="savingsGoal" min="0" step="any" inputmode="decimal">
+          </label>
+          <button type="button" class="primary" id="adviceBtn">產生預算建議</button>
+          <p class="error" id="adviceError" role="alert"></p>
+        </div>
+        <div id="adviceResult" hidden>
+          <p id="adviceSummary" class="advice-summary"></p>
+          <ul class="bars" id="adviceBars"></ul>
+          <h3>可以這樣做</h3>
+          <ul class="tips" id="adviceTips"></ul>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+  <!-- <script src="./app.js"></script> -->
+</body>
+</html>
