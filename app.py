@@ -14,6 +14,30 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "ledger.db")
 MODEL = "claude-sonnet-5-5"
 
+
+
+# ---------- 讀取 .env ----------
+def load_env_file(path):
+    """讀取 KEY=VALUE 格式的 .env；已存在的環境變數優先，不會被覆蓋。"""
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8-sig") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.removeprefix("export ").strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if key:
+                os.environ.setdefault(key, value)
+
+
+load_env_file(os.path.join(BASE_DIR, ".env"))
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+
 app = Flask(__name__, static_folder="static", static_url_path="/static")
 
 
@@ -357,11 +381,60 @@ def extract_json(text):
     return json.loads(text[start : end + 1])
 
 
+def gemini_key():
+    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+
+
+def pick_provider():
+    """AI_PROVIDER 可指定 anthropic / gemini；未指定時看哪一把金鑰有設定。"""
+    forced = os.environ.get("AI_PROVIDER", "").strip().lower()
+    if forced in ("anthropic", "gemini"):
+        return forced
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return "anthropic"
+    if gemini_key():
+        return "gemini"
+    return None
+
+
+def ask_anthropic(user_text):
+    import anthropic
+
+    resp = anthropic.Anthropic().messages.create(
+        model=MODEL,
+        max_tokens=1500,
+        system=SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_text}],
+    )
+    return "".join(b.text for b in resp.content if b.type == "text")
+
+
+def ask_gemini(user_text):
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=gemini_key())
+    resp = client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=user_text,
+        config=types.GenerateContentConfig(
+            system_instruction=SYSTEM_PROMPT,
+            response_mime_type="application/json",
+        ),
+    )
+    return resp.text or ""
+
+
 @app.post("/api/advice")
 @login_required
 def advice():
-    if not os.environ.get("ANTHROPIC_API_KEY"):
+    provider = pick_provider()
+    if provider is None:
+        return jsonify(error="尚未設定 API 金鑰（ANTHROPIC_API_KEY 或 GEMINI_API_KEY）"), 503
+    if provider == "anthropic" and not os.environ.get("ANTHROPIC_API_KEY"):
         return jsonify(error="尚未設定 ANTHROPIC_API_KEY 環境變數"), 503
+    if provider == "gemini" and not gemini_key():
+        return jsonify(error="尚未設定 GEMINI_API_KEY 環境變數"), 503
 
     body = request.get_json(silent=True) or {}
     month = valid_month(body.get("month"))
@@ -390,26 +463,15 @@ def advice():
         "previous_months": history,
     }
 
+    user_text = "以下是我的資料，請幫我規劃這個月的預算：\n" + json.dumps(
+        context, ensure_ascii=False
+    )
     try:
-        import anthropic
-
-        client = anthropic.Anthropic()
-        resp = client.messages.create(
-            model=MODEL,
-            max_tokens=1500,
-            system=SYSTEM_PROMPT,
-            messages=[
-                {
-                    "role": "user",
-                    "content": "以下是我的資料，請幫我規劃這個月的預算：\n"
-                    + json.dumps(context, ensure_ascii=False),
-                }
-            ],
-        )
-        text = "".join(b.text for b in resp.content if b.type == "text")
+        text = (ask_gemini if provider == "gemini" else ask_anthropic)(user_text)
         result = extract_json(text)
     except ImportError:
-        return jsonify(error="請先執行 pip install anthropic"), 500
+        pkg = "google-genai" if provider == "gemini" else "anthropic"
+        return jsonify(error=f"請先執行 pip install {pkg}"), 500
     except Exception as exc:  # noqa: BLE001
         return jsonify(error=f"AI 呼叫失敗：{exc}"), 502
 
