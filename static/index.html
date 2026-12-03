@@ -40,6 +40,9 @@
           <input type="password" id="confirmPassword" maxlength="128" autocomplete="new-password">
         </label>
         <button type="submit" class="primary" id="authSubmit">登入</button>
+        <div class="guest-divider">或</div>
+        <button type="button" class="ghost" id="guestBtn">以訪客身分使用</button>
+        <p class="guest-hint">不需要註冊即可使用，訪客資料僅儲存在目前的瀏覽器中。</p>
         <p class="error" id="authError" role="alert"></p>
       </form>
     </section>
@@ -63,19 +66,23 @@
             <button type="button" role="radio" data-type="income" aria-checked="false">收入</button>
             <button type="button" role="radio" data-type="expense" aria-checked="true">支出</button>
           </div>
-          <label>金額
-            <input type="number" id="amount" min="0.01" step="any" inputmode="decimal" required>
-          </label>
-          <label>分類（可直接輸入自訂細項）
-            <input type="text" id="category" list="catList" maxlength="30" required>
-            <datalist id="catList"></datalist>
-          </label>
-          <label>備註
-            <input type="text" id="note" maxlength="100" placeholder="例如：和同事吃午餐">
-          </label>
-          <label>日期
-            <input type="date" id="date" required>
-          </label>
+          <div class="pair">
+            <label>金額
+              <input type="number" id="amount" min="0.01" step="any" inputmode="decimal" required>
+            </label>
+            <label>分類（可直接輸入自訂細項）
+              <input type="text" id="category" list="catList" maxlength="30" required>
+              <datalist id="catList"></datalist>
+            </label>
+          </div>
+          <div class="pair">
+            <label>備註
+              <input type="text" id="note" maxlength="100" placeholder="例如：和同事吃午餐">
+            </label>
+            <label>日期
+              <input type="date" id="date" required>
+            </label>
+          </div>
           <button type="submit" class="primary">新增支出</button>
           <p class="error" id="formError" role="alert"></p>
         </form>
@@ -91,7 +98,8 @@
       <section id="pieSection">
         <h2>收支比例</h2>
         <div class="seg pie-seg" id="pieSeg" role="radiogroup" aria-label="選擇要看支出或收入">
-          <button type="button" role="radio" data-pie="income" aria-checked="true">收入</button>
+          <button type="button" role="radio" data-pie="sum" aria-checked="true">總和</button>
+          <button type="button" role="radio" data-pie="income" aria-checked="false">收入</button>
           <button type="button" role="radio" data-pie="expense" aria-checked="false">支出</button>
         </div>
         <div class="pie-wrap">
@@ -109,19 +117,23 @@
         <ul class="rec-list" id="recList"></ul>
         <p class="rec-total" id="recTotal" hidden></p>
         <form id="recForm" class="form" novalidate>
-          <label>名稱
-            <input type="text" id="recName" maxlength="30" placeholder="例如：房租、手機費" required>
-          </label>
-          <label>金額
-            <input type="number" id="recAmount" min="0.01" step="any" inputmode="decimal" required>
-          </label>
-          <label>分類（可直接輸入自訂細項）
-            <input type="text" id="recCategory" list="recCatList" maxlength="30" required>
-            <datalist id="recCatList"></datalist>
-          </label>
-          <label>每月幾號扣款
-            <input type="number" id="recDay" min="1" max="31" step="1" inputmode="numeric" required>
-          </label>
+          <div class="pair">
+            <label>名稱
+              <input type="text" id="recName" maxlength="30" placeholder="例如：房租、手機費" required>
+            </label>
+            <label>金額
+              <input type="number" id="recAmount" min="0.01" step="any" inputmode="decimal" required>
+            </label>
+          </div>
+          <div class="pair">
+            <label>分類（可直接輸入自訂細項）
+              <input type="text" id="recCategory" list="recCatList" maxlength="30" required>
+              <datalist id="recCatList"></datalist>
+            </label>
+            <label>每月幾號扣款
+              <input type="number" id="recDay" min="1" max="31" step="1" inputmode="numeric" required>
+            </label>
+          </div>
           <label id="recStartRow">從哪個月開始
             <input type="month" id="recStart">
           </label>
@@ -145,6 +157,7 @@
             <input type="number" id="savingsGoal" min="0" step="any" inputmode="decimal">
           </label>
           <button type="button" class="primary" id="adviceBtn">產生預算建議</button>
+          <p class="guest-hint" id="guestAiHint" hidden>AI 預算規劃功能需要登入會員才能使用。</p>
           <p class="error" id="adviceError" role="alert"></p>
         </div>
         <div id="adviceResult" hidden>

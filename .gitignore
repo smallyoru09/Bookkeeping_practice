@@ -1,5 +1,4 @@
-﻿ledger.db
-.venv/
+﻿.venv/
 __pycache__/
 .secret_key
 .env

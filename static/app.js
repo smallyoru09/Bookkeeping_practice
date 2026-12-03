@@ -1,4 +1,77 @@
 const $ = (sel) => document.querySelector(sel);
+const GUEST_KEY = 'bookkeeping_guest_v1';
+function guestData() {
+  const raw = localStorage.getItem(GUEST_KEY);
+  return raw ? JSON.parse(raw) : {transactions: [], recurring: [], nextId: 1};
+}
+function localDay(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
+function shiftMonth(m, n=1) {
+  const [y,k] = m.split('-').map(Number);
+  const d = new Date(y,k-1+n,1);
+  return localDay(d).slice(0,7);
+}
+function guestDue(m, day) {
+  const [y,k] = m.split('-').map(Number);
+  return `${m}-${String(Math.min(day,new Date(y,k,0).getDate())).padStart(2,'0')}`;
+}
+function nextGuestMonth(r) { return r.last_posted ? shiftMonth(r.last_posted) : r.start_month; }
+function guestPost(d) {
+  const today = localDay();
+  for (const r of d.recurring.filter(r=>r.active)) {
+    let m = nextGuestMonth(r);
+    while (guestDue(m,r.day) <= today) {
+      const date = guestDue(m,r.day);
+      if (!d.transactions.some(t=>t.recurring_id===r.id && t.date===date))
+        d.transactions.push({id:d.nextId++,type:'expense',amount:r.amount,category:r.category,note:r.name,date,recurring_id:r.id});
+      r.last_posted=m; m=shiftMonth(m);
+    }
+  }
+}
+function guestMoney(v) {
+  const n = Math.round(Number(v)*100)/100;
+  if (!Number.isFinite(n)||n<=0||n>1e9) throw new Error('金額不正確');
+  return n;
+}
+async function guestApi(path, options={}) {
+  const d=guestData(), url=new URL(path,location.href), p=url.pathname, method=options.method||'GET';
+  const b=options.body?JSON.parse(options.body):{};
+  guestPost(d);
+  let result;
+  const month=url.searchParams.get('month')||localDay().slice(0,7);
+  const items=d.transactions.filter(t=>t.date.startsWith(month+'-')).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
+  if(p==='/api/transactions' && method==='GET') result=items;
+  else if(p==='/api/summary') {
+    result={income:0,expense:0,income_by_category:[],expense_by_category:[]};
+    for(const type of ['income','expense']) {
+      const cats=new Map();
+      for(const t of items.filter(t=>t.type===type)) {result[type]+=t.amount; cats.set(t.category,(cats.get(t.category)||0)+t.amount);}
+      result[type+'_by_category']=[...cats].map(([category,total])=>({category,total}));
+    }
+    result.balance=result.income-result.expense;
+  } else if(p==='/api/transactions' && method==='POST') {
+    if(!['income','expense'].includes(b.type)||!String(b.category||'').trim()||!/^\d{4}-\d{2}-\d{2}$/.test(b.date)) throw new Error('請填寫完整資料');
+    const id=d.nextId++; d.transactions.push({id,type:b.type,amount:guestMoney(b.amount),category:b.category.trim().slice(0,30),note:String(b.note||'').slice(0,100),date:b.date,recurring_id:null}); result={id};
+  } else if(/^\/api\/transactions\/\d+$/.test(p)&&method==='DELETE') {
+    d.transactions=d.transactions.filter(t=>t.id!==Number(p.split('/').pop())); result={ok:true};
+  } else if(p==='/api/recurring'&&method==='GET') {
+    result=d.recurring.map(r=>({...r,next_due:r.active?guestDue(nextGuestMonth(r),r.day):null})).sort((a,b)=>Number(b.active)-Number(a.active)||a.day-b.day);
+  } else if((p==='/api/recurring'&&method==='POST')||(/^\/api\/recurring\/\d+$/.test(p)&&method==='PATCH')) {
+    const fresh=method==='POST', r=fresh?{id:d.nextId++,active:true,last_posted:null,start_month:b.start_month||localDay().slice(0,7)}:d.recurring.find(r=>r.id===Number(p.split('/').pop()));
+    if(!r) throw new Error('找不到固定扣款');
+    if(fresh && (!/^\d{4}-(0[1-9]|1[0-2])$/.test(r.start_month)||r.start_month<shiftMonth(localDay().slice(0,7),-12)||r.start_month>shiftMonth(localDay().slice(0,7),12))) throw new Error('開始月份請選前後 12 個月以內');
+    for(const k of ['name','category']) if(fresh||k in b) {r[k]=String(b[k]||'').trim().slice(0,30); if(!r[k]) throw new Error('請填寫名稱與分類');}
+    if(fresh||'amount' in b) r.amount=guestMoney(b.amount);
+    if(fresh||'day' in b) {r.day=Number(b.day); if(!Number.isInteger(r.day)||r.day<1||r.day>31) throw new Error('扣款日不正確');}
+    if('active' in b) {if(b.active&&!r.active){let m=localDay().slice(0,7); if(guestDue(m,r.day)>localDay())m=shiftMonth(m,-1); if(!r.last_posted||m>r.last_posted)r.last_posted=m;} r.active=!!b.active;}
+    if(fresh)d.recurring.push(r); guestPost(d); result={id:r.id,ok:true};
+  } else if(/^\/api\/recurring\/\d+$/.test(p)&&method==='DELETE') {
+    const id=Number(p.split('/').pop()); d.recurring=d.recurring.filter(r=>r.id!==id); d.transactions.forEach(t=>{if(t.recurring_id===id)t.recurring_id=null;}); result={ok:true};
+  } else throw new Error('此功能需要登入');
+  localStorage.setItem(GUEST_KEY,JSON.stringify(d)); return result;
+}
+
 
 const CATEGORIES = {
   income: ["薪資", "兼職／接案", "獎金", "投資收益", "利息", "其他收入"],
@@ -9,6 +82,7 @@ const AUTH_PATHS = new Set(["/api/login", "/api/register", "/api/me", "/api/logo
 
 const now = new Date();
 const state = {
+  guestMode: false,
   type: "expense",
   month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`,
   authMode: "login",
@@ -16,7 +90,7 @@ const state = {
   recurring: [],
   editingId: null,
   summary: null,
-  pieType: "expense",
+  pieMode: "sum",
 };
 const THIS_MONTH = state.month;
 const REC_HINT_NEW =
@@ -26,6 +100,7 @@ const REC_HINT_EDIT = "修改只會影響之後的扣款，已經記錄的明細
 const fmt = (n) => Math.round(n).toLocaleString("zh-TW");
 
 async function api(path, options = {}) {
+  if (state.guestMode) return guestApi(path, options);
   const res = await fetch(path, {
     headers: { "Content-Type": "application/json" },
     ...options,
@@ -63,6 +138,10 @@ function setAuthMode(mode) {
 }
 
 function showAuth() {
+  state.guestMode = false;
+  $("#balance").textContent = $("#totalIncome").textContent = $("#totalExpense").textContent = "0";
+  $("#recTotal").hidden = true;
+  $("#adviceSummary").textContent = "";
   state.user = null;
   $("#appView").hidden = true;
   $("#userBar").hidden = true;
@@ -84,6 +163,9 @@ function showAuth() {
 
 function showApp(user) {
   state.user = user;
+  $("#adviceBtn").disabled = state.guestMode;
+  $("#guestAiHint").hidden = !state.guestMode;
+  $("#logoutBtn").textContent = state.guestMode ? "返回登入" : "登出";
   $("#who").textContent = user.username;
   $("#authView").hidden = true;
   $("#appView").hidden = false;
@@ -139,6 +221,7 @@ async function submitAuth(event) {
 }
 
 async function logout() {
+  if (state.guestMode) { showAuth(); setAuthMode("login"); return; }
   try {
     await api("/api/logout", { method: "POST" });
   } finally {
@@ -215,12 +298,11 @@ function renderSummary(s) {
   renderPie();
 }
 
-/* ---------- 收支比例（圓餅圖） ---------- */
+/* ---------- 收支比例（圓餅圖：收入 vs 支出） ---------- */
 const SVG_NS = "http://www.w3.org/2000/svg";
-const PIE_COLORS = 12;
 const PIE_R = 48; // 半徑 48、線寬 96，圓周線條會填滿整個圓
 const PIE_C = 2 * Math.PI * PIE_R;
-let pieCtx = { rows: [], total: 0 };
+let pieCtx = { parts: [], total: 0, balance: 0 };
 let pieActive = -1;
 
 function pctText(value, total) {
@@ -234,106 +316,149 @@ function setPieCaption(label, value) {
 
 function setPieActive(i) {
   pieActive = i;
-  const { rows, total } = pieCtx;
+  const { parts, total, balance, caption } = pieCtx;
   $("#pieSvg").classList.toggle("has-active", i >= 0);
-  document.querySelectorAll("#pieSvg .slice").forEach((n, k) => n.classList.toggle("on", k === i));
-  document.querySelectorAll("#pieLegend .pie-row").forEach((n, k) => n.classList.toggle("on", k === i));
-  if (i >= 0 && rows[i]) {
-    setPieCaption(`${rows[i].category}（${pctText(rows[i].total, total)}%）`, fmt(rows[i].total));
+  document.querySelectorAll("#pieSvg .slice, #pieLegend .pie-row").forEach((n) => {
+    n.classList.toggle("on", i >= 0 && Number(n.dataset.i) === i);
+  });
+  if (i >= 0 && parts[i]) {
+    setPieCaption(`${parts[i].label}（${pctText(parts[i].value, total)}%）`, fmt(parts[i].value));
   } else {
-    setPieCaption(`${LABEL[state.pieType]}合計`, fmt(total));
+    setPieCaption(caption, fmt(balance));
   }
 }
 
-function bindPieHover(node, i) {
+function bindPieHover(node, i, tapToggle) {
   node.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") setPieActive(i); });
   node.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") setPieActive(-1); });
-  // 觸控裝置沒有 hover：點一下顯示、再點一下取消
-  node.addEventListener("click", (e) => {
-    if (e.pointerType !== "mouse") setPieActive(pieActive === i ? -1 : i);
-  });
+  // 觸控裝置沒有 hover：點圓餅圖的那一片，顯示、再點一下取消
+  if (tapToggle) {
+    node.addEventListener("click", (e) => {
+      if (e.pointerType !== "mouse") setPieActive(pieActive === i ? -1 : i);
+    });
+  }
 }
 
-// 分類超過色盤數量時，把最小的幾項合併成「其他」，避免不同分類共用同一個顏色
-function groupPieRows(rows) {
-  const sorted = [...rows].sort((a, b) => b.total - a.total);
-  if (sorted.length <= PIE_COLORS) return sorted;
-  const top = sorted.slice(0, PIE_COLORS - 1);
-  const rest = sorted.slice(PIE_COLORS - 1);
-  top.push({ category: `其他（${rest.length} 項）`, total: rest.reduce((acc, r) => acc + r.total, 0) });
-  return top;
+function pieSummaryCells(part, total, withChevron) {
+  const swatch = el("span", `swatch ${part.key}`);
+  if (part.color) swatch.style.background = part.color;
+  const chev = el("span", "chev", withChevron ? "›" : "");
+  chev.setAttribute("aria-hidden", "true");
+  return [
+    swatch,
+    el("span", "legend-name", part.label),
+    el("span", "legend-amt", fmt(part.value)),
+    el("span", "legend-pct", `${pctText(part.value, total)}%`),
+    chev,
+  ];
+}
+
+function setPieMode(mode) {
+  if (!["sum", "income", "expense"].includes(mode)) return;
+  state.pieMode = mode;
+  document.querySelectorAll("#pieSeg button").forEach((b) => {
+    b.setAttribute("aria-checked", String(b.dataset.pie === mode));
+  });
+  renderPie();
 }
 
 function renderPie() {
-  const type = state.pieType;
   const s = state.summary;
-  const rows = s ? groupPieRows(s[`${type}_by_category`]) : [];
-  const total = s ? s[type] : 0;
-  pieCtx = { rows, total };
+  const mode = state.pieMode;
+  const isSum = mode === "sum";
+  const caption = isSum ? "本月結餘" : `本月${LABEL[mode]}`;
+  let parts = [];
+  if (s && isSum) {
+    parts = [
+      { key: "income", label: "收入", value: Number(s.income), rows: s.income_by_category || [] },
+      { key: "expense", label: "支出", value: Number(s.expense), rows: s.expense_by_category || [] },
+    ];
+  } else if (s) {
+    parts = [...(s[`${mode}_by_category`] || [])]
+      .filter(c => Number(c.total) > 0)
+      .sort((a, b) => b.total - a.total)
+      .map((c, i) => ({ key: "category", label: c.category,
+        value: Number(c.total), rows: [], color: `var(--pie-${i % 12})` }));
+  }
+  const total = parts.reduce((sum, p) => sum + p.value, 0);
+  pieCtx = { parts, total, caption, balance: s ? Number(isSum ? s.balance : s[mode]) : 0 };
   pieActive = -1;
-
-  document.querySelectorAll("#pieSeg button").forEach((b) =>
-    b.setAttribute("aria-checked", String(b.dataset.pie === type))
-  );
 
   const svg = $("#pieSvg");
   const legend = $("#pieLegend");
   svg.classList.remove("has-active");
-  setPieCaption(`${LABEL[type]}合計`, fmt(total));
+  setPieCaption(caption, fmt(pieCtx.balance));
 
-  if (!rows.length || total <= 0) {
+  if (!parts.length || total <= 0) {
     const ring = document.createElementNS(SVG_NS, "circle");
     ring.setAttribute("cx", "100");
     ring.setAttribute("cy", "100");
     ring.setAttribute("r", "96");
     ring.setAttribute("class", "pie-empty");
     svg.replaceChildren(ring);
-    legend.replaceChildren(...(s ? [el("li", "empty", `這個月還沒有${LABEL[type]}紀錄`)] : []));
+    legend.replaceChildren(...(s ? [el("li", "empty", `這個月還沒有${isSum ? "收支" : LABEL[mode]}紀錄`)] : []));
     return;
   }
 
+  // 圓餅：收入、支出兩片（金額為 0 的那一片不畫，但圖例仍會列出）
   const group = document.createElementNS(SVG_NS, "g");
   group.setAttribute("transform", "rotate(-90 100 100)"); // 從 12 點鐘方向開始
-  const gap = rows.length > 1 ? 1.2 : 0;
+  const gap = parts.filter((p) => p.value > 0).length > 1 ? 1.2 : 0;
   let offset = 0;
-  const legendRows = [];
-
-  rows.forEach((r, i) => {
-    const len = (r.total / total) * PIE_C;
+  parts.forEach((p, i) => {
+    if (p.value <= 0) return;
+    const len = (p.value / total) * PIE_C;
     const shown = Math.max(len - gap, 0.4);
-    const color = `var(--pie-${i % PIE_COLORS})`;
-
     const slice = document.createElementNS(SVG_NS, "circle");
     slice.setAttribute("cx", "100");
     slice.setAttribute("cy", "100");
     slice.setAttribute("r", String(PIE_R));
-    slice.setAttribute("class", "slice");
+    slice.setAttribute("class", `slice ${p.key}`);
+    if (p.color) slice.style.stroke = p.color;
     slice.setAttribute("stroke-width", String(PIE_R * 2));
     slice.setAttribute("stroke-dasharray", `${shown} ${PIE_C - shown}`);
     slice.setAttribute("stroke-dashoffset", String(-(offset + gap / 2)));
-    slice.style.stroke = color;
+    slice.dataset.i = i;
     const tip = document.createElementNS(SVG_NS, "title");
-    tip.textContent = `${r.category} ${fmt(r.total)}（${pctText(r.total, total)}%）`;
+    tip.textContent = `${p.label} ${fmt(p.value)}（${pctText(p.value, total)}%）`;
     slice.append(tip);
-    bindPieHover(slice, i);
+    bindPieHover(slice, i, true);
     group.append(slice);
     offset += len;
-
-    const li = el("li", "pie-row");
-    const swatch = el("span", "swatch");
-    swatch.style.background = color;
-    li.append(
-      swatch,
-      el("span", "legend-name", r.category),
-      el("span", "legend-amt", fmt(r.total)),
-      el("span", "legend-pct", `${pctText(r.total, total)}%`)
-    );
-    bindPieHover(li, i);
-    legendRows.push(li);
   });
-
   svg.replaceChildren(group);
-  legend.replaceChildren(...legendRows);
+
+  // 圖例：收入、支出各一列；有分類紀錄的可以展開看明細
+  legend.replaceChildren(
+    ...parts.map((p, i) => {
+      const li = el("li", "pie-row");
+      li.dataset.i = i;
+      const cats = [...p.rows].sort((a, b) => b.total - a.total);
+      if (cats.length) {
+        const details = el("details", "pie-group");
+        const summary = el("summary", "pie-sum");
+        summary.append(...pieSummaryCells(p, total, true));
+        const list = el("ul", "pie-cats");
+        cats.forEach((c) => {
+          const row = el("li");
+          row.append(
+            el("span", "legend-name", c.category),
+            el("span", "legend-amt", fmt(c.total)),
+            el("span", "legend-pct", `${pctText(c.total, p.value)}%`)
+          );
+          list.append(row);
+        });
+        details.append(summary, list);
+        li.append(details);
+      } else {
+        const row = el("div", "pie-sum");
+        row.append(...pieSummaryCells(p, total, false));
+        li.append(row);
+      }
+      bindPieHover(li, i, false);
+      return li;
+    })
+  );
 }
 
 function renderList(items) {
@@ -534,6 +659,7 @@ async function deleteRecurring(r) {
 
 /* ---------- AI 預算建議 ---------- */
 async function getAdvice() {
+  if (state.guestMode) return;
   const btn = $("#adviceBtn");
   $("#adviceError").textContent = "";
   btn.disabled = true;
@@ -580,6 +706,9 @@ function renderAdvice(data) {
 }
 
 /* ---------- 初始化 ---------- */
+document.querySelectorAll("#pieSeg button").forEach((b) =>
+  b.addEventListener("click", () => setPieMode(b.dataset.pie))
+);
 document.querySelectorAll("#txForm .seg button").forEach((b) =>
   b.addEventListener("click", () => setType(b.dataset.type))
 );
@@ -591,17 +720,16 @@ $("#logoutBtn").addEventListener("click", logout);
 $("#txForm").addEventListener("submit", submitTx);
 $("#recForm").addEventListener("submit", submitRecurring);
 $("#recCancel").addEventListener("click", cancelRecEdit);
-document.querySelectorAll("#pieSeg button").forEach((b) =>
-  b.addEventListener("click", () => {
-    state.pieType = b.dataset.pie;
-    renderPie();
-  })
-);
 $("#adviceBtn").addEventListener("click", getAdvice);
 $("#month").addEventListener("change", (e) => {
   if (!e.target.value) return;
   state.month = e.target.value;
   refresh();
+});
+
+$("#guestBtn").addEventListener("click", () => {
+  state.guestMode = true;
+  showApp({username: "訪客"});
 });
 
 async function init() {
