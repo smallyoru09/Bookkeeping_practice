@@ -13,3 +13,13 @@
 - 財務視覺化
 - 固定扣款
 - AI規劃
+
+## 環境需求
+- PostgreSQL
+- Git
+- Your own Gemini API Key
+
+## 環境設定
+- 建立PostgreSQL資料庫
+- 設定資料庫連線資訊
+- 設定Gemini API Key
