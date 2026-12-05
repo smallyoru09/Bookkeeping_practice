@@ -36,6 +36,3 @@
     GEMINI_MODEL=你的模型名稱
 - Session 安全金鑰（選填）
     SECRET_KEY=你的安全金鑰
-
-# 使用 HTTPS 時設為 1
-# COOKIE_SECURE=1
