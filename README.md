@@ -22,4 +22,20 @@
 ## 環境設定
 - 建立PostgreSQL資料庫
 - 設定資料庫連線資訊
-- 設定Gemini API Key
+- 須建立.env
+- AI API 金鑰（兩者擇一或皆填）
+    ANTHROPIC_API_KEY=
+    GEMINI_API_KEY=你的_API_KEY
+- PostgreSQL 資料庫設定
+    DATABASE_URL=postgresql://postgres:你的密碼@localhost:5432/bookkeeping
+    POSTGRES_USER=postgres
+    POSTGRES_PASSWORD=你的密碼
+- 指定 AI 服務供應商（選填）
+    AI_PROVIDER=gemini
+- 指定 AI 模型（選填）
+    GEMINI_MODEL=你的模型名稱
+- Session 安全金鑰（選填）
+    SECRET_KEY=你的安全金鑰
+
+# 使用 HTTPS 時設為 1
+# COOKIE_SECURE=1
